@@ -1,7 +1,7 @@
 const User = require("../models/authModel");
 const bcrypt = require("bcrypt");
 const generateTokenAndSetCookies = require("../utils/generateToken");
-const authCookieOptions = require("../utils/authCookieOptions");
+const { authCookieClearOptions } = require("../utils/authCookieOptions");
 const {
     generateResetToken,
     hashResetToken,
@@ -119,10 +119,21 @@ const login = async (req, res) => {
     }
 };
 
+const noStoreAuth = (res) => {
+    res.set(
+        "Cache-Control",
+        "private, no-store, no-cache, must-revalidate"
+    );
+};
+
 const logout = async (req, res) => {
     try {
-        res.clearCookie("token", authCookieOptions());
-        res.status(200).json({ message: "User logged out successfully" });
+        noStoreAuth(res);
+        res.clearCookie("token", authCookieClearOptions());
+        res.status(200).json({
+            success: true,
+            message: "User logged out successfully",
+        });
     } catch (error) {
         console.log("Error in logging out", error);
         res.status(500).json({ message: "Internal server error" });
@@ -131,6 +142,7 @@ const logout = async (req, res) => {
 
 const getCurrentUser = async (req, res) => {
     try {
+        noStoreAuth(res);
         const user = req.user;
         if (!user) return res.status(404).json({ message: "User not found" });
         res.status(200).json({

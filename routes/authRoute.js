@@ -22,8 +22,10 @@ router.post("/login", login);
 router.post("/forgot-password", forgotPassword);
 router.post("/reset-password", resetPassword);
 router.patch("/change-password", isAuthorized, changePassword);
-router.get('/logout', logout)
-router.get('/current', isAuthorized, getCurrentUser)
+router.post("/logout", logout);
+/** @deprecated Prefer POST — GET can be cached and skip Set-Cookie clear in production. */
+router.get("/logout", logout);
+router.get("/current", isAuthorized, getCurrentUser);
 router.get('/list', isAuthorized, isAdmin, getAllUsers)
 router.put('/update-role/:id', isAuthorized, isAdmin, updateUserRole)
 router.put('/update-status/:id', isAuthorized, isAdmin, updateUserStatus)
