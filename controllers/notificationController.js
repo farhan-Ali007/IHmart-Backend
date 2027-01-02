@@ -1,7 +1,15 @@
 const Notification = require("../models/notificationModel");
 
+const noStore = (res) => {
+    res.set(
+        "Cache-Control",
+        "private, no-store, no-cache, must-revalidate"
+    );
+};
+
 const getNotifications = async (req, res) => {
     try {
+        noStore(res);
         const page = Math.max(1, parseInt(req.query.page, 10) || 1);
         const limit = Math.min(
             50,
@@ -42,6 +50,7 @@ const getNotifications = async (req, res) => {
 
 const getUnreadCount = async (req, res) => {
     try {
+        noStore(res);
         const count = await Notification.countDocuments({ isRead: false });
         res.status(200).json({ success: true, count });
     } catch (error) {
