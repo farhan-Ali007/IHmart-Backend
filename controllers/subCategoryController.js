@@ -121,12 +121,17 @@ const editSub = async (req, res) => {
     try {
         const { id } = req.params;
         const body = req.body && typeof req.body === "object" ? req.body : {};
-        const { name, metaDescription } = body;
+        const { name, metaDescription, category } = body;
         let updateData = {};
         const subCategory = await SubCategory.findById(id);
         if (!subCategory) return res.status(404).json({ message: "Subcategory not found." });
 
-        if (!req.file && !name && metaDescription === undefined) {
+        if (
+            !req.file &&
+            !name &&
+            metaDescription === undefined &&
+            category === undefined
+        ) {
             return res.status(400).json({
                 message:
                     "Nothing to update. Use multipart form-data with name, metaDescription and/or image.",
@@ -140,6 +145,20 @@ const editSub = async (req, res) => {
         if (metaDescription !== undefined) {
             updateData.metaDescription = metaDescription;
         }
+        if (category !== undefined && category !== "") {
+            let parent;
+            if (String(category).match(/^[0-9a-fA-F]{24}$/)) {
+                parent = await Category.findById(category);
+            } else {
+                parent = await Category.findOne({
+                    name: String(category).toLowerCase(),
+                });
+            }
+            if (!parent) {
+                return res.status(404).json({ message: "Parent category not found." });
+            }
+            updateData.category = parent._id;
+        }
         if (req.file) {
             // Delete previous image from Cloudinary
             if (subCategory.imagePublicId) {
@@ -151,7 +170,9 @@ const editSub = async (req, res) => {
         }
         const updatedSub = await SubCategory.findByIdAndUpdate(id, updateData, {
             returnDocument: "after",
-        });
+        })
+            .populate("category", "name slug Image metaDescription")
+            .lean();
         if (!updatedSub) return res.status(404).json({ message: "Subcategory not found." });
         res.status(200).json({ success: true, updatedSub, message: "Subcategory updated." });
     } catch (error) {

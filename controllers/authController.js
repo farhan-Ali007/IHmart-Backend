@@ -1,7 +1,18 @@
-const User = require("../models/authModel")
-const bcrypt = require("bcrypt")
-const generateTokenAndSetCookies = require("../utils/generateToken")
-const authCookieOptions = require("../utils/authCookieOptions")
+const User = require("../models/authModel");
+const bcrypt = require("bcrypt");
+const generateTokenAndSetCookies = require("../utils/generateToken");
+const authCookieOptions = require("../utils/authCookieOptions");
+const {
+    generateResetToken,
+    hashResetToken,
+    RESET_TOKEN_TTL_MS,
+} = require("../utils/passwordResetToken");
+const { sendPasswordResetEmail } = require("../services/mail/passwordResetEmail");
+const { PASSWORD_MIN } = require("../config/authConstants");
+const FORGOT_PASSWORD_MESSAGE =
+    "If an account exists for that email, we sent password reset instructions.";
+
+const normalizeEmail = (email) => String(email || "").trim().toLowerCase();
 
 const signup = async (req, res) => {
     try {
@@ -12,15 +23,18 @@ const signup = async (req, res) => {
             });
         }
 
-        const { username, email, password } = req.body;
+        const { username, password } = req.body;
+        const email = normalizeEmail(req.body.email);
 
         if (!email || !password || !username) {
             return res.status(400).json({ message: "Email, username, and password are required." });
         }
 
         // Check password length
-        if (password.length < 6) {
-            return res.status(400).json({ message: "Password must be at least 6 characters." });
+        if (password.length < PASSWORD_MIN) {
+            return res.status(400).json({
+                message: `Password must be at least ${PASSWORD_MIN} characters.`,
+            });
         }
 
         // Check if email already exists
@@ -64,14 +78,26 @@ const login = async (req, res) => {
             });
         }
 
-        const { email, password } = req.body;
+        const email = normalizeEmail(req.body.email);
+        const { password } = req.body;
 
         if (!email || !password)
             return res.status(400).json({ message: "Email or password required." });
 
-        const user = await User.findOne({ email: email }).exec();
+        const user = await User.findOne({ email }).exec();
 
         if (!user) return res.status(404).json({ message: "User not found." });
+
+        if (user.status === "suspended") {
+            return res.status(403).json({
+                message: "This account has been suspended. Contact support.",
+            });
+        }
+        if (user.status === "inactive") {
+            return res.status(403).json({
+                message: "This account is inactive. Contact support to reactivate.",
+            });
+        }
 
         const correctPassword = await bcrypt.compare(password, user.password);
         if (!correctPassword)
@@ -146,10 +172,10 @@ const updateUserRole = async (req, res) => {
         const { id } = req.params;
         const { newRole } = req.body;
 
-        if (newRole !== "user" && newRole !== "admin") {
-            return res
-                .status(400)
-                .json({ message: "Invalid role. Must be 'user' or 'admin'." });
+        if (!["user", "admin", "manager"].includes(newRole)) {
+            return res.status(400).json({
+                message: "Invalid role. Must be 'user', 'manager', or 'admin'.",
+            });
         }
 
         const user = await User.findById(id);
@@ -163,7 +189,10 @@ const updateUserRole = async (req, res) => {
         // TODO(notifications): notify user on role change when notification service exists
         // await createNotification(user._id, 'role_change', 'Role Changed', `...`, null, { newRole });
 
-        return res.status(200).json({ message: `Role updated to ${newRole}.` });
+        return res.status(200).json({
+            success: true,
+            message: `Role updated to ${newRole}.`,
+        });
     } catch (error) {
         console.error("Error in updating user's role:", error);
         res.status(500).json({ message: "Internal server error" });
@@ -222,6 +251,159 @@ const updateUserStatus = async (req, res) => {
 };
 
 // Update user's last active timestamp
+const forgotPassword = async (req, res) => {
+    try {
+        if (!req.body || typeof req.body !== "object") {
+            return res.status(400).json({
+                message:
+                    "Request body is missing. Send JSON with Content-Type: application/json.",
+            });
+        }
+
+        const email = normalizeEmail(req.body.email);
+        if (!email) {
+            return res.status(400).json({ message: "Email is required." });
+        }
+
+        const user = await User.findOne({ email }).select(
+            "+resetPasswordToken +resetPasswordExpires"
+        );
+
+        if (user && user.status !== "suspended") {
+            const rawToken = generateResetToken();
+            user.resetPasswordToken = hashResetToken(rawToken);
+            user.resetPasswordExpires = new Date(Date.now() + RESET_TOKEN_TTL_MS);
+            await user.save();
+
+            try {
+                await sendPasswordResetEmail({ to: user.email, token: rawToken });
+            } catch (mailErr) {
+                console.error("Password reset email failed:", mailErr);
+                user.resetPasswordToken = undefined;
+                user.resetPasswordExpires = undefined;
+                await user.save();
+                return res.status(503).json({
+                    message:
+                        "We could not send the reset email. Try again later or contact support.",
+                });
+            }
+        }
+
+        res.status(200).json({
+            success: true,
+            message: FORGOT_PASSWORD_MESSAGE,
+        });
+    } catch (error) {
+        console.error("Error in forgot password:", error);
+        res.status(500).json({ message: "Internal server error" });
+    }
+};
+
+const resetPassword = async (req, res) => {
+    try {
+        if (!req.body || typeof req.body !== "object") {
+            return res.status(400).json({
+                message:
+                    "Request body is missing. Send JSON with Content-Type: application/json.",
+            });
+        }
+
+        const { token, password } = req.body;
+        const rawToken = String(token || "").trim();
+        if (!rawToken) {
+            return res.status(400).json({ message: "Reset token is required." });
+        }
+        if (!password || String(password).length < PASSWORD_MIN) {
+            return res.status(400).json({
+                message: `Password must be at least ${PASSWORD_MIN} characters.`,
+            });
+        }
+
+        const hashed = hashResetToken(rawToken);
+        const user = await User.findOne({
+            resetPasswordToken: hashed,
+            resetPasswordExpires: { $gt: new Date() },
+        }).select("+resetPasswordToken +resetPasswordExpires");
+
+        if (!user) {
+            return res.status(400).json({
+                message: "This reset link is invalid or has expired.",
+            });
+        }
+
+        const salt = await bcrypt.genSalt(10);
+        user.password = await bcrypt.hash(password, salt);
+        user.resetPasswordToken = undefined;
+        user.resetPasswordExpires = undefined;
+        await user.save();
+
+        res.status(200).json({
+            success: true,
+            message: "Password updated. You can sign in with your new password.",
+        });
+    } catch (error) {
+        console.error("Error in reset password:", error);
+        res.status(500).json({ message: "Internal server error" });
+    }
+};
+
+const changePassword = async (req, res) => {
+    try {
+        if (!req.body || typeof req.body !== "object") {
+            return res.status(400).json({
+                message:
+                    "Request body is missing. Send JSON with Content-Type: application/json.",
+            });
+        }
+
+        const { currentPassword, newPassword } = req.body;
+        if (!currentPassword || !newPassword) {
+            return res.status(400).json({
+                message: "Current password and new password are required.",
+            });
+        }
+        if (String(newPassword).length < PASSWORD_MIN) {
+            return res.status(400).json({
+                message: `New password must be at least ${PASSWORD_MIN} characters.`,
+            });
+        }
+        if (currentPassword === newPassword) {
+            return res.status(400).json({
+                message: "New password must be different from the current one.",
+            });
+        }
+
+        const user = await User.findById(req.user._id);
+        if (!user) {
+            return res.status(404).json({ message: "User not found." });
+        }
+
+        const matches = await bcrypt.compare(
+            String(currentPassword),
+            user.password
+        );
+        if (!matches) {
+            return res.status(400).json({
+                message: "Current password is incorrect.",
+            });
+        }
+
+        const salt = await bcrypt.genSalt(10);
+        user.password = await bcrypt.hash(String(newPassword), salt);
+        user.resetPasswordToken = undefined;
+        user.resetPasswordExpires = undefined;
+        await user.save();
+
+        res.status(200).json({
+            success: true,
+            message: "Password updated successfully.",
+        });
+    } catch (error) {
+        console.error("Error in change password:", error);
+        res.status(500).json({ message: "Internal server error" });
+    }
+};
+
 const updateLastActive = async (req, res) => {
     try {
         const userId = req.user.id;
@@ -242,5 +424,8 @@ module.exports = {
     updateUserRole,
     deleteUser,
     updateUserStatus,
-    updateLastActive
+    updateLastActive,
+    forgotPassword,
+    resetPassword,
+    changePassword,
 };

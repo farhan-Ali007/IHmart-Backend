@@ -8,7 +8,7 @@ const {
     notifyOrderCancelled,
     checkProductStockAlerts,
 } = require("../services/notificationService");
-const { getDefaultShippingCharge } = require("../utils/getStoreSettings");
+const { computeOrderShippingCharge } = require("../utils/orderShippingCharge");
 
 const ORDER_STATUSES = [
     "pending",
@@ -28,16 +28,7 @@ const {
 
 const normalizePhone = (phone) => normalizePakistanMobile(phone);
 
-const getUnitPrice = (product) => {
-    if (
-        product.salePrice != null &&
-        product.salePrice >= 0 &&
-        product.salePrice < product.price
-    ) {
-        return product.salePrice;
-    }
-    return product.price;
-};
+const { getUnitPrice } = require("../utils/productUnitPrice");
 
 const mergeCartItems = (items) => {
     const map = new Map();
@@ -169,7 +160,7 @@ const placeOrder = async ({ cartMap, customer, userId }) => {
             });
         }
 
-        const shippingCharge = await getDefaultShippingCharge();
+        const shippingCharge = computeOrderShippingCharge(products);
         const discount = 0;
         const totalAmount = subtotal + shippingCharge - discount;
 
@@ -475,7 +466,8 @@ const getOrderByNumber = async (req, res) => {
             req.user &&
             order.customer &&
             order.customer.toString() === req.user._id.toString();
-        const isAdmin = req.user?.role === "admin";
+        const isAdmin =
+            req.user?.role === "admin" || req.user?.role === "manager";
 
         if (!isOwner && !isAdmin) {
             return res.status(403).json({ message: "Access denied." });

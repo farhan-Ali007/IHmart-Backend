@@ -10,6 +10,55 @@ const parseOptionalNumber = (value, fallback) => {
     return Number.isFinite(num) ? num : fallback;
 };
 
+const toPathAndQuery = (value) => {
+    const target = String(value || "").trim();
+    if (!target) return "";
+    if (!/^https?:\/\//i.test(target)) return target;
+    try {
+        const u = new URL(target);
+        return `${u.pathname}${u.search}`;
+    } catch {
+        return target;
+    }
+};
+
+const normalizeLinkTarget = (linkType, raw) => {
+    const type = linkType || "none";
+    let target = String(raw || "").trim();
+    if (type === "none" || !target) return "";
+
+    if (type === "external") {
+        return /^https?:\/\//i.test(target) ? target : `https://${target}`;
+    }
+
+    const path = toPathAndQuery(target);
+
+    if (type === "product") {
+        const fromPath = path.match(/\/products\/([^/?#]+)/i);
+        if (fromPath) return decodeURIComponent(fromPath[1]);
+        if (path.startsWith("/products/")) {
+            return decodeURIComponent(
+                path.slice("/products/".length).split(/[?#]/)[0] || ""
+            );
+        }
+        return target.replace(/^\/+/, "").split(/[?#]/)[0];
+    }
+
+    if (type === "category") {
+        const fromQuery = path.match(/[?&]category=([^&]+)/i);
+        if (fromQuery) return decodeURIComponent(fromQuery[1]);
+        return target;
+    }
+
+    if (type === "subCategory") {
+        const fromQuery = path.match(/[?&]subCategory=([^&]+)/i);
+        if (fromQuery) return decodeURIComponent(fromQuery[1]);
+        return target;
+    }
+
+    return target;
+};
+
 const validateLink = (linkType, linkTarget) => {
     const type = linkType || "none";
     if (!LINK_TYPES.includes(type)) {
@@ -45,7 +94,10 @@ const createBanner = async (req, res) => {
             return res.status(400).json({ message: "Invalid placement." });
         }
 
-        const linkError = validateLink(linkType, linkTarget);
+        const resolvedType = linkType || "none";
+        const resolvedTarget = normalizeLinkTarget(resolvedType, linkTarget);
+
+        const linkError = validateLink(resolvedType, resolvedTarget);
         if (linkError) {
             return res.status(400).json({ message: linkError });
         }
@@ -63,9 +115,8 @@ const createBanner = async (req, res) => {
             ctaText: typeof ctaText === "string" ? ctaText.trim() : "",
             alt: typeof alt === "string" ? alt.trim() : "",
             placement: place,
-            linkType: linkType || "none",
-            linkTarget:
-                typeof linkTarget === "string" ? linkTarget.trim() : "",
+            linkType: resolvedType,
+            linkTarget: resolvedTarget,
             sortOrder: parseOptionalNumber(sortOrder, 0),
             isActive: isActive === "false" || isActive === false ? false : true,
             image: uploaded.url,
@@ -148,8 +199,10 @@ const updateBanner = async (req, res) => {
         }
 
         const nextLinkType = linkType != null ? linkType : banner.linkType;
-        const nextLinkTarget =
-            linkTarget != null ? linkTarget : banner.linkTarget;
+        const nextLinkTarget = normalizeLinkTarget(
+            nextLinkType,
+            linkTarget != null ? linkTarget : banner.linkTarget
+        );
         const linkError = validateLink(nextLinkType, nextLinkTarget);
         if (linkError) {
             return res.status(400).json({ message: linkError });
@@ -161,7 +214,9 @@ const updateBanner = async (req, res) => {
         if (alt != null) banner.alt = String(alt).trim();
         if (placement != null) banner.placement = placement;
         if (linkType != null) banner.linkType = linkType;
-        if (linkTarget != null) banner.linkTarget = String(linkTarget).trim();
+        if (linkTarget != null || linkType != null) {
+            banner.linkTarget = nextLinkTarget;
+        }
         if (sortOrder != null) {
             banner.sortOrder = parseOptionalNumber(sortOrder, banner.sortOrder);
         }

@@ -31,6 +31,7 @@ const ALLOWED_FIELDS = [
     "status",
     "isFeatured",
     "saleBadge",
+    "specialOffer",
     "weight",
     "weightUnit",
 ];
@@ -89,6 +90,93 @@ const pickFields = (payload) => {
         }
     }
     return doc;
+};
+
+const normalizePromotionFields = (fields) => {
+    if (fields.specialOffer !== undefined) {
+        const so = fields.specialOffer && typeof fields.specialOffer === "object"
+            ? { ...fields.specialOffer }
+            : { enabled: false };
+
+        if (so.price != null && so.price !== "") {
+            so.price = Number(so.price);
+        }
+        if (so.startDate) {
+            so.startDate = new Date(so.startDate);
+        } else if (so.startDate === "" || so.startDate === null) {
+            so.startDate = undefined;
+        }
+        if (so.endDate) {
+            so.endDate = new Date(so.endDate);
+        } else if (so.endDate === "" || so.endDate === null) {
+            so.endDate = undefined;
+        }
+        fields.specialOffer = so;
+    }
+
+    if (fields.faqs !== undefined) {
+        fields.faqs = (Array.isArray(fields.faqs) ? fields.faqs : [])
+            .map((row) => ({
+                question: String(row?.question || "").trim(),
+                answer: String(row?.answer || "").trim(),
+            }))
+            .filter((row) => row.question && row.answer);
+    }
+
+    if (fields.saleBadge !== undefined && fields.saleBadge) {
+        fields.saleBadge = {
+            enabled: Boolean(fields.saleBadge.enabled),
+            label: String(fields.saleBadge.label || "Sale").trim().slice(0, 40),
+        };
+    }
+
+    if (fields.salePrice === "" || fields.salePrice === undefined) {
+        if (Object.prototype.hasOwnProperty.call(fields, "salePrice")) {
+            fields.salePrice = null;
+        }
+    } else if (fields.salePrice != null) {
+        fields.salePrice = Number(fields.salePrice);
+        if (!Number.isFinite(fields.salePrice)) {
+            fields.salePrice = null;
+        }
+    }
+
+    const specialOn = Boolean(fields.specialOffer?.enabled);
+    const saleSet =
+        fields.salePrice != null && Number.isFinite(fields.salePrice);
+
+    if (specialOn) {
+        fields.salePrice = null;
+        if (!fields.saleBadge) {
+            fields.saleBadge = { enabled: false, label: "Sale" };
+        } else {
+            fields.saleBadge.enabled = false;
+        }
+    } else if (saleSet && fields.specialOffer !== undefined) {
+        fields.specialOffer = { enabled: false };
+    } else if (fields.salePrice === null) {
+        if (!fields.saleBadge) {
+            fields.saleBadge = { enabled: false, label: "Sale" };
+        } else {
+            fields.saleBadge.enabled = false;
+        }
+        if (!fields.specialOffer) {
+            fields.specialOffer = { enabled: false };
+        }
+    }
+
+    if (fields.saleBadge?.enabled && !saleSet && !specialOn) {
+        fields.saleBadge.enabled = false;
+    }
+
+    if (fields.seo !== undefined) {
+        const raw =
+            fields.seo && typeof fields.seo === "object" ? fields.seo : {};
+        fields.seo = {
+            metaTitle: String(raw.metaTitle || "").trim(),
+            metaDescription: String(raw.metaDescription || "").trim(),
+        };
+    }
 };
 
 const normalizeRefs = async (fields, { existingCategories } = {}) => {
@@ -185,6 +273,120 @@ const deleteProductImages = async (images = []) => {
     }
 };
 
+const assertProductHasImages = (images) => {
+    if (!Array.isArray(images) || images.length === 0) {
+        throw new Error("At least one product image is required.");
+    }
+    if (images.length > 10) {
+        throw new Error("A maximum of 10 images is allowed.");
+    }
+};
+
+const applyExistingImagesOrder = async (product, nextImages) => {
+    assertProductHasImages(nextImages);
+    const byPublicId = new Map(
+        (product.images || []).map((img) => [String(img.publicId), img])
+    );
+    const normalized = [];
+    for (const entry of nextImages) {
+        const publicId = String(entry?.publicId || "");
+        if (!publicId || !byPublicId.has(publicId)) {
+            throw new Error("Invalid image in images list.");
+        }
+        const prev = byPublicId.get(publicId);
+        normalized.push({
+            url: prev.url,
+            publicId: prev.publicId,
+            alt:
+                typeof entry.alt === "string" ? entry.alt.trim() : prev.alt || "",
+        });
+    }
+    const kept = new Set(normalized.map((i) => i.publicId));
+    const removed = (product.images || []).filter(
+        (img) => !kept.has(img.publicId)
+    );
+    if (removed.length) {
+        await deleteProductImages(removed);
+    }
+    return normalized;
+};
+
+const buildImagesFromSlots = async (
+    product,
+    slots,
+    files,
+    imageAlts = []
+) => {
+    if (!Array.isArray(slots) || slots.length === 0) {
+        throw new Error("imageSlots must be a non-empty array.");
+    }
+    assertProductHasImages(slots);
+
+    const byPublicId = new Map(
+        (product?.images || []).map((img) => [String(img.publicId), img])
+    );
+    const images = [];
+    const uploadedPaths = [];
+
+    for (let i = 0; i < slots.length; i++) {
+        const slot = slots[i];
+        if (slot?.existingPublicId) {
+            const publicId = String(slot.existingPublicId);
+            const prev = byPublicId.get(publicId);
+            if (!prev) {
+                throw new Error("One or more existing images were not found.");
+            }
+            images.push({
+                url: prev.url,
+                publicId: prev.publicId,
+                alt:
+                    typeof imageAlts[i] === "string"
+                        ? imageAlts[i].trim()
+                        : prev.alt || "",
+            });
+            continue;
+        }
+        if (slot?.newFileIndex != null) {
+            const idx = Number(slot.newFileIndex);
+            const file = files[idx];
+            if (!file) {
+                throw new Error("Missing image upload for imageSlots.");
+            }
+            try {
+                const uploaded = await uploadImage(file);
+                images.push({
+                    url: uploaded.url,
+                    publicId: uploaded.public_id,
+                    alt:
+                        typeof imageAlts[i] === "string"
+                            ? imageAlts[i].trim()
+                            : "",
+                });
+            } finally {
+                if (file.path) {
+                    uploadedPaths.push(file.path);
+                }
+            }
+            continue;
+        }
+        throw new Error("Each imageSlots entry must include existingPublicId or newFileIndex.");
+    }
+
+    for (const filePath of uploadedPaths) {
+        await fs.unlink(filePath).catch(() => {});
+    }
+
+    if (product?.images?.length) {
+        const kept = new Set(images.map((img) => img.publicId));
+        const removed = product.images.filter((img) => !kept.has(img.publicId));
+        if (removed.length) {
+            await deleteProductImages(removed);
+        }
+    }
+
+    return images;
+};
+
 const sendDuplicateKey = (res, error) => {
     if (error?.code === 11000) {
         const field = Object.keys(error.keyPattern || {})[0] || "field";
@@ -221,8 +423,8 @@ const createProduct = async (req, res) => {
 
         const fields = pickFields(payload);
         fields.price = Number(fields.price);
-        if (fields.salePrice != null) fields.salePrice = Number(fields.salePrice);
         if (fields.stock != null) fields.stock = Number(fields.stock);
+        normalizePromotionFields(fields);
 
         await normalizeRefs(fields);
 
@@ -434,7 +636,7 @@ const getPublicProducts = async (req, res) => {
         const page = Math.max(1, parseInt(req.query.page, 10) || 1);
         const limit = Math.min(
             50,
-            Math.max(1, parseInt(req.query.limit, 10) || 12)
+            Math.max(1, parseInt(req.query.limit, 10) || 20)
         );
         const skip = (page - 1) * limit;
 
@@ -483,7 +685,8 @@ const getAdminProducts = async (req, res) => {
             filter.status = req.query.status;
         }
         if (req.query.search?.trim()) {
-            filter.$text = { $search: req.query.search.trim() };
+            const pattern = escapeRegex(req.query.search.trim());
+            filter.title = { $regex: pattern, $options: "i" };
         }
 
         if (req.query.stock === "low") {
@@ -666,8 +869,13 @@ const updateProduct = async (req, res) => {
         const { payload } = parsed;
         const files = req.files || [];
 
+        const hasImageUpdate =
+            Array.isArray(payload.imageSlots) ||
+            (Array.isArray(payload.images) && payload.images.length > 0);
+
         if (
             !files.length &&
+            !hasImageUpdate &&
             Object.keys(pickFields(payload)).length === 0
         ) {
             return res.status(400).json({
@@ -677,20 +885,42 @@ const updateProduct = async (req, res) => {
 
         const fields = pickFields(payload);
         if (fields.price != null) fields.price = Number(fields.price);
-        if (fields.salePrice != null) fields.salePrice = Number(fields.salePrice);
         if (fields.stock != null) fields.stock = Number(fields.stock);
+        normalizePromotionFields(fields);
 
         await normalizeRefs(fields, {
             existingCategories: product.categories,
         });
 
-        if (files.length) {
+        const hasImageSlots = Array.isArray(payload.imageSlots);
+        const hasImagesOnly =
+            Array.isArray(payload.images) && payload.images.length > 0;
+
+        if (hasImageSlots) {
+            fields.images = await buildImagesFromSlots(
+                product,
+                payload.imageSlots,
+                files,
+                payload.imageAlts || []
+            );
+        } else if (hasImagesOnly && !files.length) {
+            fields.images = await applyExistingImagesOrder(
+                product,
+                payload.images
+            );
+        } else if (files.length) {
             await deleteProductImages(product.images);
             fields.images = await uploadFiles(files, payload.imageAlts || []);
         }
 
         const stockTouched =
             fields.stock != null || fields.lowStockThreshold != null;
+
+        if (Object.prototype.hasOwnProperty.call(fields, "salePrice")) {
+            product.salePrice =
+                fields.salePrice === null ? null : fields.salePrice;
+            delete fields.salePrice;
+        }
 
         Object.assign(product, fields);
         await product.save();
@@ -739,9 +969,10 @@ const deleteProduct = async (req, res) => {
     }
 };
 
-const sendProductFeedPage = async (res, orderedIds, page, limit) => {
-    const total = orderedIds.length;
-    const slice = orderedIds.slice((page - 1) * limit, page * limit);
+const sendProductFeedPage = async (res, pageIds, page, limit, totalCount) => {
+    const total =
+        totalCount != null ? totalCount : Array.isArray(pageIds) ? pageIds.length : 0;
+    const slice = Array.isArray(pageIds) ? pageIds : [];
 
     if (slice.length === 0) {
         return res.status(200).json({
@@ -795,7 +1026,10 @@ const parseFeedPagination = (req) => {
 
 const TRENDING_TAG_NAME = "trending";
 
-const buildTrendingFeedOrder = async () => {
+const countActiveProducts = () =>
+    Product.countDocuments({ status: "active" });
+
+const buildTrendingFeedOrder = async (page, limit) => {
     const trendingTag = await Tag.findOne({
         name: new RegExp(`^${TRENDING_TAG_NAME}$`, "i"),
     });
@@ -812,23 +1046,36 @@ const buildTrendingFeedOrder = async () => {
         trendingIds = docs.map((d) => d._id);
     }
 
-    const others = await Product.find({
-        status: "active",
-        ...(trendingIds.length ? { _id: { $nin: trendingIds } } : {}),
-    })
-        .sort({ createdAt: -1 })
-        .select("_id")
-        .lean();
+    const total = await countActiveProducts();
+    const skip = (page - 1) * limit;
+    const end = skip + limit;
+    const sliceFromTrending = trendingIds.slice(skip, end);
+    let slice = [...sliceFromTrending];
 
-    return [...trendingIds, ...others.map((o) => o._id)];
+    if (slice.length < limit) {
+        const need = limit - slice.length;
+        const otherSkip = Math.max(0, skip - trendingIds.length);
+        const others = await Product.find({
+            status: "active",
+            ...(trendingIds.length ? { _id: { $nin: trendingIds } } : {}),
+        })
+            .sort({ createdAt: -1 })
+            .skip(otherSkip)
+            .limit(need)
+            .select("_id")
+            .lean();
+        slice = [...slice, ...others.map((o) => o._id)];
+    }
+
+    return { ids: slice, total };
 };
 
 /** Trending tag first, then newest active products (homepage rail). */
 const getTrendingFeed = async (req, res) => {
     try {
         const { page, limit } = parseFeedPagination(req);
-        const orderedIds = await buildTrendingFeedOrder();
-        await sendProductFeedPage(res, orderedIds, page, limit);
+        const { ids, total } = await buildTrendingFeedOrder(page, limit);
+        await sendProductFeedPage(res, ids, page, limit, total);
     } catch (error) {
         console.error("Error in getTrendingFeed:", error);
         res.status(500).json({ message: "Internal server error" });
@@ -838,7 +1085,7 @@ const getTrendingFeed = async (req, res) => {
 /** Tags bestseller / bestsellers (manual), then most sold (active). */
 const BEST_SELLER_TAG_PATTERN = /^bestsellers?$/i;
 
-const buildBestsellersFeedOrder = async () => {
+const buildBestsellersFeedOrder = async (page, limit) => {
     const tags = await Tag.find({ name: BEST_SELLER_TAG_PATTERN }).select("_id");
     const tagIds = tags.map((t) => t._id);
 
@@ -854,22 +1101,35 @@ const buildBestsellersFeedOrder = async () => {
         taggedIds = tagged.map((d) => d._id);
     }
 
-    const rest = await Product.find({
-        status: "active",
-        ...(taggedIds.length ? { _id: { $nin: taggedIds } } : {}),
-    })
-        .sort({ sold: -1, createdAt: -1 })
-        .select("_id")
-        .lean();
+    const total = await countActiveProducts();
+    const skip = (page - 1) * limit;
+    const end = skip + limit;
+    const sliceFromTagged = taggedIds.slice(skip, end);
+    let slice = [...sliceFromTagged];
 
-    return [...taggedIds, ...rest.map((r) => r._id)];
+    if (slice.length < limit) {
+        const need = limit - slice.length;
+        const otherSkip = Math.max(0, skip - taggedIds.length);
+        const rest = await Product.find({
+            status: "active",
+            ...(taggedIds.length ? { _id: { $nin: taggedIds } } : {}),
+        })
+            .sort({ sold: -1, createdAt: -1 })
+            .skip(otherSkip)
+            .limit(need)
+            .select("_id")
+            .lean();
+        slice = [...slice, ...rest.map((r) => r._id)];
+    }
+
+    return { ids: slice, total };
 };
 
 const getBestsellersFeed = async (req, res) => {
     try {
         const { page, limit } = parseFeedPagination(req);
-        const orderedIds = await buildBestsellersFeedOrder();
-        await sendProductFeedPage(res, orderedIds, page, limit);
+        const { ids, total } = await buildBestsellersFeedOrder(page, limit);
+        await sendProductFeedPage(res, ids, page, limit, total);
     } catch (error) {
         console.error("Error in getBestsellersFeed:", error);
         res.status(500).json({ message: "Internal server error" });
@@ -878,7 +1138,7 @@ const getBestsellersFeed = async (req, res) => {
 
 const NEW_ARRIVAL_TAG_NAME = "new";
 
-const buildNewArrivalsFeedOrder = async () => {
+const buildNewArrivalsFeedOrder = async (page, limit) => {
     const newTag = await Tag.findOne({
         name: new RegExp(`^${NEW_ARRIVAL_TAG_NAME}$`, "i"),
     });
@@ -895,23 +1155,36 @@ const buildNewArrivalsFeedOrder = async () => {
         taggedIds = tagged.map((d) => d._id);
     }
 
-    const rest = await Product.find({
-        status: "active",
-        ...(taggedIds.length ? { _id: { $nin: taggedIds } } : {}),
-    })
-        .sort({ createdAt: -1 })
-        .select("_id")
-        .lean();
+    const total = await countActiveProducts();
+    const skip = (page - 1) * limit;
+    const end = skip + limit;
+    const sliceFromTagged = taggedIds.slice(skip, end);
+    let slice = [...sliceFromTagged];
 
-    return [...taggedIds, ...rest.map((r) => r._id)];
+    if (slice.length < limit) {
+        const need = limit - slice.length;
+        const otherSkip = Math.max(0, skip - taggedIds.length);
+        const rest = await Product.find({
+            status: "active",
+            ...(taggedIds.length ? { _id: { $nin: taggedIds } } : {}),
+        })
+            .sort({ createdAt: -1 })
+            .skip(otherSkip)
+            .limit(need)
+            .select("_id")
+            .lean();
+        slice = [...slice, ...rest.map((r) => r._id)];
+    }
+
+    return { ids: slice, total };
 };
 
 /** `new` tag first, then newest active products. */
 const getNewArrivalsFeed = async (req, res) => {
     try {
         const { page, limit } = parseFeedPagination(req);
-        const orderedIds = await buildNewArrivalsFeedOrder();
-        await sendProductFeedPage(res, orderedIds, page, limit);
+        const { ids, total } = await buildNewArrivalsFeedOrder(page, limit);
+        await sendProductFeedPage(res, ids, page, limit, total);
     } catch (error) {
         console.error("Error in getNewArrivalsFeed:", error);
         res.status(500).json({ message: "Internal server error" });

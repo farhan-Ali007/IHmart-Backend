@@ -20,7 +20,9 @@ const orderRoutes = require("./routes/orderRoute");
 const notificationRoutes = require("./routes/notificationRoute");
 const bannerRoutes = require("./routes/bannerRoute");
 const settingsRoutes = require("./routes/settingsRoute");
+const staticPagesRoutes = require("./routes/staticPagesRoute");
 const dashboardRoutes = require("./routes/dashboardRoute");
+const adminRoutes = require("./routes/adminRoute");
 
 const app = express();
 
@@ -66,7 +68,9 @@ app.use("/api/v1/orders", orderRoutes);
 app.use("/api/v1/notifications", notificationRoutes);
 app.use("/api/v1/banners", bannerRoutes);
 app.use("/api/v1/settings", settingsRoutes);
+app.use("/api/v1/pages", staticPagesRoutes);
 app.use("/api/v1/dashboard", dashboardRoutes);
+app.use("/api/v1/admin", adminRoutes);
 
 app.get("/health", (req, res) => {
     res.status(200).json({ status: "ok", version: process.version });
@@ -82,14 +86,23 @@ app.use((err, req, res, next) => {
     next(err);
 });
 
+const { seedSystemTags } = require("./services/seedSystemTags");
+
 const startServer = async () => {
     await connectDB();
+    try {
+        await seedSystemTags();
+    } catch (err) {
+        console.error("System tag seed failed:", err);
+    }
     const PORT = process.env.PORT || 5000;
     app.listen(PORT, () => {
         console.log(`Server is running on port ${PORT}`);
     });
 };
 
-startServer();
+if (!process.env.VERCEL) {
+    startServer();
+}
 
 module.exports = app;

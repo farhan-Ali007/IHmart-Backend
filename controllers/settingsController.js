@@ -6,9 +6,37 @@ const ALLOWED_FIELDS = [
     "contactPhone",
     "address",
     "city",
+    "announcementMessages",
     "defaultShippingCharge",
     "lowStockThreshold",
 ];
+
+const ANNOUNCEMENT_MAX_LINES = 10;
+const ANNOUNCEMENT_MAX_CHARS = 200;
+
+const normalizeAnnouncementMessages = (value) => {
+    if (!Array.isArray(value)) return null;
+    const lines = value
+        .map((line) => String(line || "").trim())
+        .filter(Boolean)
+        .slice(0, ANNOUNCEMENT_MAX_LINES);
+    for (const line of lines) {
+        if (line.length > ANNOUNCEMENT_MAX_CHARS) {
+            return { error: `Each marquee line must be ${ANNOUNCEMENT_MAX_CHARS} characters or less.` };
+        }
+    }
+    return { lines };
+};
+
+const publicSettingsShape = (settings) => ({
+    storeName: settings.storeName,
+    contactEmail: settings.contactEmail,
+    contactPhone: settings.contactPhone,
+    address: settings.address,
+    city: settings.city,
+    defaultShippingCharge: settings.defaultShippingCharge,
+    announcementMessages: (settings.announcementMessages || []).filter(Boolean),
+});
 
 const getPublicSettings = async (req, res) => {
     try {
@@ -16,14 +44,7 @@ const getPublicSettings = async (req, res) => {
 
         res.status(200).json({
             success: true,
-            settings: {
-                storeName: settings.storeName,
-                contactEmail: settings.contactEmail,
-                contactPhone: settings.contactPhone,
-                address: settings.address,
-                city: settings.city,
-                defaultShippingCharge: settings.defaultShippingCharge,
-            },
+            settings: publicSettingsShape(settings),
         });
     } catch (error) {
         console.error("Error in getPublicSettings:", error);
@@ -50,6 +71,14 @@ const updateSettings = async (req, res) => {
         const update = {};
         for (const key of ALLOWED_FIELDS) {
             if (req.body[key] == null) continue;
+            if (key === "announcementMessages") {
+                const normalized = normalizeAnnouncementMessages(req.body[key]);
+                if (normalized.error) {
+                    return res.status(400).json({ message: normalized.error });
+                }
+                update[key] = normalized.lines;
+                continue;
+            }
             if (
                 key === "defaultShippingCharge" ||
                 key === "lowStockThreshold"

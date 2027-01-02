@@ -1,4 +1,5 @@
-const Tag = require('../models/tagModel.js')
+const Tag = require("../models/tagModel.js");
+const { SYSTEM_TAGS } = require("../services/seedSystemTags");
 
 
 const createTag = async (req, res) => {
@@ -14,8 +15,8 @@ const createTag = async (req, res) => {
             return res.status(400).json({ message: "Tag name is required." });
         }
         const newName = String(name).toLowerCase().trim();
-        const newTag = new Tag({ name: newName })
-        await newTag.save()
+        const newTag = new Tag({ name: newName, isSystem: false });
+        await newTag.save();
 
         res.status(200).json({
             success: true,
@@ -24,21 +25,25 @@ const createTag = async (req, res) => {
         })
 
     } catch (error) {
-        console.log("Error in creating tag", error)
-        res.status(500).json({ message: "Internal server error" })
-
+        if (error?.code === 11000) {
+            return res.status(409).json({
+                message: "A tag with this name already exists.",
+            });
+        }
+        console.log("Error in creating tag", error);
+        res.status(500).json({ message: "Internal server error" });
     }
-}
+};
 
 const getAllTags = async (req, res) => {
     try {
 
-        const tags = await Tag.find({})
+        const tags = await Tag.find({}).sort({ isSystem: -1, name: 1 }).lean();
         res.status(200).json({
             success: true,
             message: "All tags fetched successfully",
-            tags
-        })
+            tags,
+        });
 
     } catch (error) {
         console.log("Error in fetching all tags.")
@@ -50,11 +55,15 @@ const deleteTag = async (req, res) => {
     try {
         const { id } = req.params;
 
-        const tag = await Tag.findById(id)
-        if (!tag)
-            return res.status(404).json({ message: "Tag not found." })
+        const tag = await Tag.findById(id);
+        if (!tag) return res.status(404).json({ message: "Tag not found." });
+        if (tag.isSystem) {
+            return res.status(403).json({
+                message: "System tags cannot be deleted.",
+            });
+        }
 
-        const deletedTag = await Tag.findByIdAndDelete(id)
+        const deletedTag = await Tag.findByIdAndDelete(id);
 
         res.status(200).json({
             success: true,
@@ -89,13 +98,30 @@ const updateTag = async (req, res) => {
         // Ensure tag exists
         const existing = await Tag.findById(id);
         if (!existing) {
-            return res.status(404).json({ message: 'Tag not found.' });
+            return res.status(404).json({ message: "Tag not found." });
+        }
+        if (existing.isSystem && normalized !== existing.name) {
+            return res.status(403).json({
+                message: "System tag names cannot be changed.",
+            });
+        }
+        if (
+            existing.isSystem &&
+            !SYSTEM_TAGS.includes(normalized)
+        ) {
+            return res.status(403).json({
+                message: "Invalid system tag name.",
+            });
         }
 
-        // Check uniqueness (exclude current id)
-        const duplicate = await Tag.findOne({ name: normalized, _id: { $ne: id } });
+        const duplicate = await Tag.findOne({
+            name: normalized,
+            _id: { $ne: id },
+        });
         if (duplicate) {
-            return res.status(409).json({ message: 'A tag with this name already exists.' });
+            return res.status(409).json({
+                message: "A tag with this name already exists.",
+            });
         }
 
         existing.name = normalized;

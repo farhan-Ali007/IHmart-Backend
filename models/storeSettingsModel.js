@@ -2,6 +2,12 @@ const mongoose = require("mongoose");
 
 const SETTINGS_ID = "store";
 
+const DEFAULT_ANNOUNCEMENTS = [
+    "Free shipping on qualifying orders — shop premium essentials at IH Mart",
+    "Cash on delivery available nationwide",
+    "New arrivals added weekly — browse the latest collection",
+];
+
 const storeSettingsSchema = new mongoose.Schema(
     {
         _id: { type: String, default: SETTINGS_ID },
@@ -10,6 +16,10 @@ const storeSettingsSchema = new mongoose.Schema(
         contactPhone: { type: String, trim: true, default: "" },
         address: { type: String, trim: true, default: "" },
         city: { type: String, trim: true, default: "" },
+        announcementMessages: {
+            type: [String],
+            default: () => [...DEFAULT_ANNOUNCEMENTS],
+        },
         defaultShippingCharge: { type: Number, min: 0, default: 250 },
         lowStockThreshold: { type: Number, min: 0, default: 5 },
     },

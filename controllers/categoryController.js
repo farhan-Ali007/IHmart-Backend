@@ -5,7 +5,7 @@ const slugify = require('slugify');
 
 const createCategory = async (req, res) => {
     try {
-        const { name, metaDescription, alt } = req.body;
+        const { name, metaDescription, alt, menu } = req.body;
         const file = req.file;
         if (!name)
             return res.status(400).json({ message: "Category name is required." })
@@ -26,13 +26,17 @@ const createCategory = async (req, res) => {
             return res.status(500).json({ message: "Failed to upload category image." });
         }
 
+        const showInMenu =
+            menu === true || menu === "true" || menu === "1" || menu === "on";
+
         const newCategory = new Category({
             name: categoryName,
             slug: categorySlug,
             Image: imageUrl,
             alt: typeof alt === 'string' ? alt.trim() : "",
             metaDescription: metaDescription || "",
-            imagePublicId: imagePublicId || ""
+            imagePublicId: imagePublicId || "",
+            menu: showInMenu,
         });
         await newCategory.save();
 
@@ -114,7 +118,7 @@ const editCategory = async (req, res) => {
     try {
         const { id } = req.params;
         const body = req.body && typeof req.body === "object" ? req.body : {};
-        const { name, metaDescription, alt } = body;
+        const { name, metaDescription, alt, menu } = body;
         let updateData = {};
         const category = await Category.findById(id);
 
@@ -124,7 +128,8 @@ const editCategory = async (req, res) => {
             !req.file &&
             !name &&
             metaDescription === undefined &&
-            alt === undefined
+            alt === undefined &&
+            menu === undefined
         ) {
             return res.status(400).json({
                 message:
@@ -142,6 +147,10 @@ const editCategory = async (req, res) => {
         }
         if (alt !== undefined) {
             updateData.alt = String(alt).trim();
+        }
+        if (menu !== undefined) {
+            updateData.menu =
+                menu === true || menu === "true" || menu === "1" || menu === "on";
         }
         if (req.file) {
             // Delete previous image from Cloudinary

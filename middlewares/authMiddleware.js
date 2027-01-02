@@ -42,12 +42,28 @@ const isAuthorized = async (req, res, next) => {
     }
 };
 
-const isAdmin = async (req, res, next) => {
-    if (req && req.user?.role === "admin") {
-        next()
-    } else {
-        res.status(403).json({ message: "Access denied. You are not the admin" })
+const STAFF_ROLES = new Set(["admin", "manager"]);
+
+const isStaffRole = (role) => STAFF_ROLES.has(role);
+
+/** Dashboard / admin GET access for administrators and read-only managers. */
+const isStaff = async (req, res, next) => {
+    if (req?.user && isStaffRole(req.user.role)) {
+        return next();
     }
+    return res.status(403).json({
+        message: "Access denied. Admin panel access required.",
+    });
+};
+
+/** Create, update, delete — full administrators only. */
+const isAdmin = async (req, res, next) => {
+    if (req?.user?.role === "admin") {
+        return next();
+    }
+    return res.status(403).json({
+        message: "Access denied. Administrator privileges required.",
+    });
 };
 
 /** Sets req.user when a valid token is present; continues as guest otherwise. */
@@ -69,4 +85,10 @@ const optionalAuth = async (req, res, next) => {
     next();
 };
 
-module.exports = { isAuthorized, isAdmin, optionalAuth };
+module.exports = {
+    isAuthorized,
+    isAdmin,
+    isStaff,
+    isStaffRole,
+    optionalAuth,
+};

@@ -3,6 +3,7 @@ const router = express.Router();
 const {
     isAuthorized,
     isAdmin,
+    isStaff,
     optionalAuth,
 } = require("../middlewares/authMiddleware");
 const {
@@ -17,7 +18,7 @@ const {
 router.post("/", optionalAuth, createOrder);
 router.post("/lookup", guestOrderLookup);
 router.get("/my-orders", isAuthorized, getMyOrders);
-router.get("/admin/list", isAuthorized, isAdmin, getAdminOrders);
+router.get("/admin/list", isAuthorized, isStaff, getAdminOrders);
 router.patch(
     "/admin/:id/status",
     isAuthorized,

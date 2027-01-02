@@ -1,11 +1,27 @@
 const express = require('express')
 const { isAuthorized, isAdmin } = require('../middlewares/authMiddleware.js')
-const { signup, login, logout, getCurrentUser, getAllUsers, updateUserRole, deleteUser, updateUserStatus, updateLastActive } = require('../controllers/authController.js')
+const {
+    signup,
+    login,
+    logout,
+    getCurrentUser,
+    getAllUsers,
+    updateUserRole,
+    deleteUser,
+    updateUserStatus,
+    updateLastActive,
+    forgotPassword,
+    resetPassword,
+    changePassword,
+} = require("../controllers/authController.js");
 const router = express.Router()
 
 
-router.post('/signup', signup)
-router.post('/login', login)
+router.post("/signup", signup);
+router.post("/login", login);
+router.post("/forgot-password", forgotPassword);
+router.post("/reset-password", resetPassword);
+router.patch("/change-password", isAuthorized, changePassword);
 router.get('/logout', logout)
 router.get('/current', isAuthorized, getCurrentUser)
 router.get('/list', isAuthorized, isAdmin, getAllUsers)
